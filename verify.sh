@@ -14,6 +14,10 @@ pass() { echo "[PASS] $*"; }
 warn() { echo "[WARN] $*"; }
 fail() { echo "[FAIL] $*"; FAIL=1; }
 
+if [[ -f "$HOME/.local/share/agy-codex/VERSION" ]]; then
+  echo "=== 当前已安装协作范式版本: $(cat "$HOME/.local/share/agy-codex/VERSION") ==="
+fi
+
 echo "=== 1. 基础环境与 CLI 检查 ==="
 for cmd in python3 git agy codex codex-ask codex-worker codex-review codex-job; do
   if command -v "$cmd" >/dev/null 2>&1; then
@@ -54,7 +58,7 @@ if command -v codex >/dev/null 2>&1; then
 fi
 
 echo ""
-echo "=== 4. 零额度状态机检查（failed / incomplete） ==="
+echo "=== 4. 零额度状态机与安全边界检查（failed / incomplete / invalid resume） ==="
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 git -C "$TMP_DIR" init -q
@@ -67,6 +71,8 @@ OUT_FAIL="$(AGY_CODEX_BIN="$TMP_DIR/mock_fail.sh" codex-ask "$TMP_DIR" --json-su
 RC_FAIL=$?
 OUT_INC="$(AGY_CODEX_BIN="$TMP_DIR/mock_empty.sh" codex-ask "$TMP_DIR" --json-summary "self-check incomplete" 2>/dev/null)"
 RC_INC=$?
+codex-ask --resume "nonexistent-id" "$TMP_DIR" "bad resume" >/dev/null 2>&1
+RC_BAD_RES=$?
 set -e
 
 if [[ $RC_FAIL -eq 42 ]] && echo "$OUT_FAIL" | grep -q '"status": "failed"'; then
@@ -79,6 +85,12 @@ if [[ $RC_INC -eq 2 ]] && echo "$OUT_INC" | grep -q '"status": "incomplete"'; th
   pass "incomplete 状态识别正常 (exit=2)"
 else
   fail "incomplete 状态识别异常 (exit=$RC_INC)"
+fi
+
+if [[ $RC_BAD_RES -eq 2 ]]; then
+  pass "非法 --resume 会话拦截正常 (exit=2)"
+else
+  fail "非法 --resume 会话拦截异常 (exit=$RC_BAD_RES)"
 fi
 
 if [[ "$LIVE" == "true" ]]; then

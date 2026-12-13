@@ -1,9 +1,65 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# AGY-Codex 多模型协作系统一键安装脚本（仅新增文件，不修改现有 Codex/AGY/Claude/CCSwitch 配置）
+# AGY-Codex 多模型协作系统一键安装脚本（支持 v1.0 与 v2.0 共存及一键切换）
+# 仅新增/更新本套件管理的文件，不修改现有 ~/.codex/config.toml、~/.codex/AGENTS.md、~/.codex/auth.json 或其他 CLI 配置。
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+VERSION_INPUT="v2"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version|-v)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: $1 需要参数 (v1 或 v2)" >&2
+        exit 2
+      fi
+      VERSION_INPUT="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION_INPUT="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      cat <<'USAGE'
+Usage: bash install.sh [--version v1|v2]
+
+Options:
+  -v, --version <v1|v2>   选择协作范式版本（默认: v2）
+                          - v1 / v1.0 : 主控-执行范式（Gemini 主控定方案，Codex 专注工程实现；适配偏执行型或上代模型）
+                          - v2 / v2.0 : 双核合伙人范式（Gemini 主交互 + GPT-6.3-Astra Staff Engineer 共同决策、双签契约、A+D 审查、进展驱动收敛）
+  -h, --help              显示此帮助
+USAGE
+      exit 0
+      ;;
+    *)
+      echo "ERROR: 未知参数 '$1'（运行 'bash install.sh --help' 查看用法）" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$VERSION_INPUT" in
+  v1|v1.0|1|1.0)
+    VER_DIR="v1"
+    VER_LABEL="v1.0"
+    ;;
+  v2|v2.0|2|2.0)
+    VER_DIR="v2"
+    VER_LABEL="v2.0"
+    ;;
+  *)
+    echo "ERROR: 不支持的版本 '$VERSION_INPUT'，仅支持 v1 (v1.0) 或 v2 (v2.0)。" >&2
+    exit 2
+    ;;
+esac
+
+VER_ROOT="$KIT_DIR/versions/$VER_DIR"
+if [[ ! -d "$VER_ROOT" ]]; then
+  echo "ERROR: 版本目录不存在: $VER_ROOT" >&2
+  exit 1
+fi
 
 SHARE_DIR="$HOME/.local/share/agy-codex"
 BIN_DIR="$HOME/.local/bin"
@@ -11,7 +67,7 @@ CODEX_DIR="$HOME/.codex"
 AGY_RULES_DIR="$HOME/.gemini/config/rules"
 AGY_SKILL_DIR="$HOME/.gemini/config/skills/codex-collab"
 
-echo "=== AGY-Codex 多模型协作系统安装 ==="
+echo "=== AGY-Codex 多模型协作系统安装 ($VER_LABEL) ==="
 echo "源目录: $KIT_DIR"
 
 # 1. 基础环境检查
@@ -22,7 +78,7 @@ for cmd in python3 git; do
   fi
 done
 
-python3 -c 'import sys; assert sys.version_info >= (3, 10), f"需要 Python >= 3.10，当前为 {sys.version}"'
+python3 -c 'import sys; assert sys.version_info >= (3, 11), f"需要 Python >= 3.11 (内置 tomllib)，当前为 {sys.version}"'
 
 for cli in agy codex; do
   if ! command -v "$cli" >/dev/null 2>&1; then
@@ -31,13 +87,14 @@ for cli in agy codex; do
 done
 
 # 2. 备份现有非敏感配置（不接触 auth.json 或任何凭据文件）
-BACKUP_DIR="$SHARE_DIR/backup/pre-install-$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$SHARE_DIR/backup/pre-install-$VER_LABEL-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP_DIR" "$BIN_DIR" "$CODEX_DIR" "$AGY_RULES_DIR" "$AGY_SKILL_DIR/references"
 
 for pair in \
   "$CODEX_DIR/config.toml:codex-config.toml" \
   "$CODEX_DIR/AGENTS.md:codex-AGENTS.md" \
-  "$HOME/.gemini/config/config.json:gemini-config.json"
+  "$HOME/.gemini/config/config.json:gemini-config.json" \
+  "$AGY_RULES_DIR/codex-collab.md:prev-codex-collab-rule.md"
 do
   src="${pair%%:*}"
   dst="${pair##*:}"
@@ -47,9 +104,10 @@ do
 done
 echo "已备份现有非敏感配置快照至: $BACKUP_DIR"
 
-# 3. 安装核心桥接引擎与卸载脚本
+# 3. 安装统一加固版核心桥接引擎与卸载脚本
 cp "$KIT_DIR/scripts/codex_bridge.py" "$SHARE_DIR/codex_bridge.py"
 cp "$KIT_DIR/uninstall.sh" "$SHARE_DIR/uninstall.sh"
+printf '%s\n' "$VER_LABEL" > "$SHARE_DIR/VERSION"
 chmod +x "$SHARE_DIR/codex_bridge.py" "$SHARE_DIR/uninstall.sh"
 
 # 4. 安装全局命令入口
@@ -58,24 +116,25 @@ for name in codex-ask codex-worker codex-review codex-job; do
   chmod +x "$BIN_DIR/$name"
 done
 
-# 5. 安装 Codex 委派专用 Profile（不影响直接交互使用 codex）
+# 5. 安装对应版本的 Codex 委派专用 Profile（不影响直接交互使用 codex）
 for prof in agy-ask.config.toml agy-worker.config.toml agy-review.config.toml; do
-  cp "$KIT_DIR/codex-profiles/$prof" "$CODEX_DIR/$prof"
+  cp "$VER_ROOT/codex-profiles/$prof" "$CODEX_DIR/$prof"
 done
 
-# 6. 安装 AGY 第一层全局规则 + 第二层按需加载 Skill
-cp "$KIT_DIR/agy-config/rules/codex-collab.md" "$AGY_RULES_DIR/codex-collab.md"
-cp "$KIT_DIR/agy-config/skills/codex-collab/SKILL.md" "$AGY_SKILL_DIR/SKILL.md"
-cp "$KIT_DIR/agy-config/skills/codex-collab/references/templates.md" "$AGY_SKILL_DIR/references/templates.md"
+# 6. 安装对应版本的 AGY 第一层全局规则 + 第二层按需加载 Skill
+cp "$VER_ROOT/agy-config/rules/codex-collab.md" "$AGY_RULES_DIR/codex-collab.md"
+cp "$VER_ROOT/agy-config/skills/codex-collab/SKILL.md" "$AGY_SKILL_DIR/SKILL.md"
+cp "$VER_ROOT/agy-config/skills/codex-collab/references/templates.md" "$AGY_SKILL_DIR/references/templates.md"
 
 echo ""
-echo "安装完成！"
+echo "安装完成！当前激活协作范式：$VER_LABEL"
 echo "  - 全局命令: $BIN_DIR/codex-{ask,worker,review,job}"
-echo "  - 核心引擎: $SHARE_DIR/codex_bridge.py"
+echo "  - 核心引擎: $SHARE_DIR/codex_bridge.py (统一加固版)"
 echo "  - Codex 配置: $CODEX_DIR/agy-{ask,worker,review}.config.toml"
 echo "  - AGY 规则: $AGY_RULES_DIR/codex-collab.md"
 echo "  - AGY Skill: $AGY_SKILL_DIR/SKILL.md"
 echo "  - 卸载脚本: $SHARE_DIR/uninstall.sh"
+echo "  - 版本切换: 随时运行 'bash $KIT_DIR/install.sh --version v1' 或 '--version v2' 切换"
 
 # 7. PATH 检查提示
 case ":$PATH:" in

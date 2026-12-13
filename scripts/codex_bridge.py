@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-AGY-Codex lightweight CLI bridge.
+AGY-Codex lightweight CLI bridge (v2.0).
 
 Provides four global entrypoints backed by one standard-library Python engine:
-  - codex-ask    : Read-only independent technical advisor
-  - codex-worker : Workspace-write engineering executor (with --resume)
-  - codex-review : Fresh-session read-only independent code reviewer
+  - codex-ask    : Read-only Staff Engineer co-architect (supports safe --resume)
+  - codex-worker : Workspace-write autonomous engineering executor (supports --resume)
+  - codex-review : Fresh-session read-only independent code reviewer (strict VERDICT)
   - codex-job    : Background job management (list/status/wait/output/cancel/clean)
 
 Always uses native `codex exec` with ChatGPT official subscription auth
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -23,14 +24,18 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
 
 STATE_ROOT = Path(os.environ.get("AGY_CODEX_STATE_DIR", Path.home() / ".local/state/agy-codex"))
 JOBS_DIR = STATE_ROOT / "jobs"
+LOCKS_DIR = STATE_ROOT / "locks"
 USAGE_LOG = STATE_ROOT / "usage.jsonl"
+CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
 
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = {
@@ -65,11 +70,12 @@ DEFAULT_MAX_OUTPUT_CHARS = 12000
 
 
 def now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")
+    return dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="microseconds")
 
 
 def ensure_state_dirs() -> None:
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    LOCKS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def find_codex_bin() -> str:
@@ -105,13 +111,28 @@ def make_job_id(role: str) -> str:
 
 
 def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_raw_text(path: Path) -> str:
+    """Read text preserving exact line endings (never translating standalone CR to LF)."""
+    with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+        return f.read()
 
 
 def pid_alive(pid: int | None) -> bool:
@@ -123,7 +144,6 @@ def pid_alive(pid: int | None) -> bool:
         return False
     except PermissionError:
         return True
-    # Check zombie state on Linux
     stat_path = Path(f"/proc/{pid}/stat")
     if stat_path.exists():
         try:
@@ -136,6 +156,134 @@ def pid_alive(pid: int | None) -> bool:
         except Exception:
             pass
     return True
+
+
+def load_profile_config(profile_name: str) -> dict[str, Any]:
+    profile_path = CODEX_HOME / f"{profile_name}.config.toml"
+    if not profile_path.is_file():
+        raise FileNotFoundError(f"Codex profile file not found: {profile_path}")
+    with profile_path.open("rb") as f:
+        return tomllib.load(f)
+
+
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def normalize_session_id(raw: str) -> str:
+    """Validate and canonicalize a Codex session UUID (strict hyphenated 8-4-4-4-12 format)."""
+    if not isinstance(raw, str):
+        raise ValueError(f"invalid session_id '{raw}': expected a valid Codex session UUID.")
+    val = raw.strip()
+    if not val or val.startswith("-") or not UUID_RE.fullmatch(val):
+        raise ValueError(f"invalid session_id '{raw}': expected a canonical UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).")
+    return val.lower()
+
+
+def resolve_resume_history(role: str, resume_id: str, workdir: Path) -> tuple[str | None, int, str | None]:
+    """
+    Validate session ownership, role, and workdir against recorded bridge jobs.
+    MUST be called while holding the session lock for `resume_id`.
+    Returns (parent_job_id, next_round, inherited_task_id).
+    """
+    ensure_state_dirs()
+    canonical_id = normalize_session_id(resume_id)
+    matches: list[dict[str, Any]] = []
+    for d in JOBS_DIR.iterdir():
+        meta_path = d / "meta.json"
+        if not d.is_dir() or not meta_path.is_file():
+            continue
+        try:
+            m = read_json(meta_path)
+        except Exception:
+            continue
+        sid = str(m.get("session_id") or "").strip().lower()
+        rfrom = str(m.get("resume_from") or "").strip().lower()
+        if sid == canonical_id or rfrom == canonical_id:
+            matches.append(m)
+
+    if not matches:
+        if role == "ask":
+            raise ValueError(
+                f"codex-ask --resume refused: session_id '{canonical_id}' was not found in local AGY-Codex ask records."
+            )
+        return None, 2, None
+
+    matches.sort(
+        key=lambda m: (
+            int(m.get("round") or 1),
+            str(m.get("created_at") or ""),
+            str(m.get("job_id") or ""),
+        )
+    )
+    roles_seen = {m.get("role") for m in matches if m.get("role")}
+    if roles_seen != {role}:
+        raise ValueError(
+            f"codex-{role} --resume refused: session_id '{canonical_id}' belongs to role(s) {sorted(roles_seen)}, not '{role}'."
+        )
+
+    resolved_target = str(workdir.resolve(strict=True))
+    for m in matches:
+        rec_wd = m.get("workdir")
+        if not isinstance(rec_wd, str) or not rec_wd.strip():
+            raise ValueError(
+                f"codex-{role} --resume refused: recorded session '{canonical_id}' has missing or invalid workdir."
+            )
+        rec_path = Path(rec_wd)
+        if not rec_path.is_absolute():
+            raise ValueError(
+                f"codex-{role} --resume refused: recorded workdir '{rec_wd}' is not an absolute path."
+            )
+        try:
+            # Let the OS validate every path component (rejects file-as-dir like /path/file/..).
+            st = os.stat(rec_wd)
+            if not os.path.isdir(rec_wd) or (st.st_mode & 0o170000) != 0o040000:
+                raise ValueError(
+                    f"codex-{role} --resume refused: recorded workdir '{rec_wd}' is not a directory."
+                )
+            resolved_rec_path = rec_path.resolve(strict=True)
+        except OSError:
+            raise ValueError(
+                f"codex-{role} --resume refused: recorded workdir '{rec_wd}' does not exist or is invalid."
+            ) from None
+        if str(resolved_rec_path) != resolved_target:
+            raise ValueError(
+                f"codex-{role} --resume refused: workdir '{resolved_target}' does not match original session workdir '{resolved_rec_path}'."
+            )
+
+    if role == "ask" and not any(m.get("status") == "succeeded" for m in matches):
+        raise ValueError(
+            f"codex-ask --resume refused: session_id '{canonical_id}' has no prior succeeded round."
+        )
+
+    latest = matches[-1]
+    max_round = max(int(m.get("round") or 1) for m in matches)
+    inherited_task_id = None
+    for m in reversed(matches):
+        if m.get("task_id"):
+            inherited_task_id = str(m["task_id"])
+            break
+    return str(latest.get("job_id")), max_round + 1, inherited_task_id
+
+
+def acquire_session_lock(session_id: str) -> int:
+    """
+    Acquire a non-blocking exclusive flock for `session_id` to prevent concurrent
+    --resume calls against the same Codex session.
+    """
+    ensure_state_dirs()
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", session_id)
+    lock_path = LOCKS_DIR / f"session-{safe_name}.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise RuntimeError(
+            f"session_id '{session_id}' already has an active concurrent run; wait for it to finish before resuming."
+        )
+    os.ftruncate(fd, 0)
+    os.write(fd, f"pid={os.getpid()} acquired_at={now_iso()}\n".encode("utf-8"))
+    return fd
 
 
 def read_task_text(task_arg: str | None, task_file: str | None) -> str:
@@ -252,11 +400,61 @@ def parse_events_jsonl(events_path: Path) -> dict[str, Any]:
     }
 
 
-def extract_review_verdict(text: str) -> str | None:
-    matches = re.findall(r"VERDICT\s*:\s*(PASS|BLOCK)\b", text, flags=re.IGNORECASE)
-    if matches:
-        return matches[-1].upper()
-    return None
+def split_ascii_lines(text: str) -> list[str]:
+    """Split strictly on LF / CRLF (never treat Unicode line separators as newlines)."""
+    return text.replace("\r\n", "\n").split("\n")
+
+
+def strip_fenced_code_blocks(text: str) -> str:
+    """
+    Remove CommonMark-style fenced code blocks (tracking both fence char and length,
+    requiring valid closing fence with optional trailing spaces) so examples inside
+    fenced blocks are never parsed as verdicts.
+    """
+    out_lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in split_ascii_lines(text):
+        if fence_char is None:
+            m_open = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+            if m_open:
+                marker = m_open.group(1)
+                info = m_open.group(2)
+                if marker[0] == "`" and "`" in info:
+                    out_lines.append(line)
+                    continue
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+            out_lines.append(line)
+        else:
+            m_close = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", line)
+            if m_close and m_close.group(1)[0] == fence_char and len(m_close.group(1)) >= fence_len:
+                fence_char = None
+                fence_len = 0
+            continue
+    return "\n".join(out_lines)
+
+
+def extract_review_verdict(text: str) -> tuple[str | None, str | None]:
+    """
+    Strictly parse standalone verdict lines (`VERDICT: PASS` or `VERDICT: BLOCK`)
+    from raw text outside fenced code blocks and indented code blocks (rejects 4+
+    leading spaces, tabs, cross-line whitespace, Unicode line breaks, or lowercase).
+    Returns (verdict, error_reason).
+    """
+    cleaned = strip_fenced_code_blocks(text)
+    matches: list[str] = []
+    for line in split_ascii_lines(cleaned):
+        m = re.match(r"^ {0,3}VERDICT:[ \t]+(PASS|BLOCK)[ \t]*$", line)
+        if m:
+            matches.append(m.group(1))
+    if not matches:
+        return None, "review output missing standalone `VERDICT: PASS` or `VERDICT: BLOCK` line"
+    unique = set(matches)
+    if len(unique) > 1:
+        return "CONFLICT", f"review output contains conflicting standalone VERDICT lines: {sorted(unique)}"
+    return matches[-1], None
 
 
 def sanitized_env() -> dict[str, str]:
@@ -277,12 +475,19 @@ def build_codex_command(
     add_dirs: list[str],
     use_worktree: bool,
     skip_git_repo_check: bool,
-) -> tuple[list[str], Path]:
+) -> tuple[list[str], Path, str | None]:
     sandbox = ROLE_SANDBOX[role]
     profile = ROLE_PROFILE[role]
+    profile_cfg = load_profile_config(profile)
+    effective_model = model or profile_cfg.get("model")
 
     if resume_id:
-        # `codex exec resume` does not accept -p/-s/-C; set cwd and enforce sandbox via -c.
+        # `codex exec resume` does not accept -p/-s/-C; enforce sandbox, approval,
+        # model, and profile developer_instructions explicitly via -c / -m.
+        dev_instr = profile_cfg.get("developer_instructions")
+        if not isinstance(dev_instr, str) or not dev_instr.strip():
+            raise ValueError(f"Profile '{profile}' is missing non-empty developer_instructions.")
+
         cmd = [
             codex_bin,
             "exec",
@@ -298,15 +503,17 @@ def build_codex_command(
             'approval_policy="never"',
             "-c",
             f'model_reasoning_effort="{effort}"',
+            "-c",
+            f"developer_instructions={json.dumps(dev_instr, ensure_ascii=False)}",
         ]
-        if model:
-            cmd.extend(["-m", model])
+        if effective_model:
+            cmd.extend(["-m", str(effective_model)])
         if use_worktree:
             cmd.append("--worktree")
         if skip_git_repo_check:
             cmd.append("--skip-git-repo-check")
         cmd.extend([resume_id, "-"])
-        return cmd, workdir
+        return cmd, workdir, str(effective_model) if effective_model else None
 
     cmd = [
         codex_bin,
@@ -337,7 +544,7 @@ def build_codex_command(
     if skip_git_repo_check:
         cmd.append("--skip-git-repo-check")
     cmd.append("-")
-    return cmd, workdir
+    return cmd, workdir, str(effective_model) if effective_model else None
 
 
 def append_usage_record(meta: dict[str, Any]) -> None:
@@ -345,11 +552,19 @@ def append_usage_record(meta: dict[str, Any]) -> None:
         record = {
             "timestamp": meta.get("ended_at") or now_iso(),
             "job_id": meta.get("job_id"),
+            "task_id": meta.get("task_id"),
+            "parent_job_id": meta.get("parent_job_id"),
             "role": meta.get("role"),
+            "phase": meta.get("phase"),
+            "round": meta.get("round"),
             "status": meta.get("status"),
-            "model": meta.get("model") or "config_default",
+            "requested_model": meta.get("requested_model"),
+            "model": meta.get("effective_model") or meta.get("model") or "config_default",
             "effort": meta.get("effort"),
             "duration_s": meta.get("duration_s"),
+            "prompt_chars": meta.get("prompt_chars"),
+            "result_chars": meta.get("result_chars"),
+            "command_count": meta.get("command_count"),
             "session_id": meta.get("session_id"),
             "usage": meta.get("usage"),
         }
@@ -379,13 +594,50 @@ def terminate_process_group(pgid: int, grace_s: float = 3.0) -> None:
         pass
 
 
-def run_job_sync(job_dir: Path) -> int:
+def ensure_child_reaped(proc: subprocess.Popen[bytes] | None) -> int | None:
+    """Ensure direct child process group is terminated and reaped before releasing locks or finalizing state."""
+    if proc is None:
+        return None
+    if proc.poll() is not None:
+        return proc.returncode
+    terminate_process_group(proc.pid, grace_s=2.0)
+    while proc.poll() is None:
+        try:
+            return proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                pass
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+    return proc.returncode
+
+
+def run_job_sync(job_dir: Path, lock_fd: int | None = None, ready_fd: int | None = None) -> int:
     meta_path = job_dir / "meta.json"
     prompt_path = job_dir / "prompt.txt"
     events_path = job_dir / "events.jsonl"
     stderr_path = job_dir / "stderr.log"
     last_msg_path = job_dir / "last_message.md"
     cancel_marker = job_dir / ".cancelled"
+
+    def notify_ready(byte_val: bytes) -> None:
+        nonlocal ready_fd
+        if ready_fd is not None:
+            try:
+                os.write(ready_fd, byte_val)
+            except OSError:
+                pass
+            try:
+                os.close(ready_fd)
+            except OSError:
+                pass
+            ready_fd = None
 
     meta = read_json(meta_path)
     prompt_text = prompt_path.read_text(encoding="utf-8")
@@ -394,21 +646,37 @@ def run_job_sync(job_dir: Path) -> int:
     workdir = Path(meta["workdir"])
     timeout_s = int(meta.get("timeout_s") or 0)
 
-    cmd, run_cwd = build_codex_command(
-        codex_bin=codex_bin,
-        role=role,
-        workdir=workdir,
-        last_msg_path=last_msg_path,
-        model=meta.get("model"),
-        effort=meta["effort"],
-        resume_id=meta.get("resume_from"),
-        add_dirs=meta.get("add_dirs") or [],
-        use_worktree=bool(meta.get("use_worktree")),
-        skip_git_repo_check=bool(meta.get("skip_git_repo_check")),
-    )
+    try:
+        cmd, run_cwd, effective_model = build_codex_command(
+            codex_bin=codex_bin,
+            role=role,
+            workdir=workdir,
+            last_msg_path=last_msg_path,
+            model=meta.get("model"),
+            effort=meta["effort"],
+            resume_id=meta.get("resume_from"),
+            add_dirs=meta.get("add_dirs") or [],
+            use_worktree=bool(meta.get("use_worktree")),
+            skip_git_repo_check=bool(meta.get("skip_git_repo_check")),
+        )
+    except Exception as exc:
+        meta["status"] = "failed"
+        meta["exit_code"] = 2
+        meta["ended_at"] = now_iso()
+        meta["errors"] = [f"command build failed: {exc}"]
+        atomic_write_json(meta_path, meta)
+        append_usage_record(meta)
+        notify_ready(b"E")
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+        return 2
 
     started_mono = time.monotonic()
     meta["status"] = "running"
+    meta["effective_model"] = effective_model
     meta["runner_pid"] = os.getpid()
     meta["started_at"] = now_iso()
     atomic_write_json(meta_path, meta)
@@ -428,6 +696,13 @@ def run_job_sync(job_dir: Path) -> int:
     prev_sigint = signal.signal(signal.SIGINT, handle_signal)
 
     try:
+        child_pass_fds: tuple[int, ...] = ()
+        if lock_fd is not None:
+            # Inherit lock_fd into Codex child so even if runner dies via SIGKILL,
+            # the kernel retains the session flock until Codex itself exits.
+            os.set_inheritable(lock_fd, True)
+            child_pass_fds = (lock_fd,)
+
         with events_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
             proc = subprocess.Popen(
                 cmd,
@@ -437,10 +712,14 @@ def run_job_sync(job_dir: Path) -> int:
                 stderr=err_f,
                 env=sanitized_env(),
                 start_new_session=True,
+                close_fds=True,
+                pass_fds=child_pass_fds,
             )
             meta["child_pid"] = proc.pid
             meta["child_pgid"] = proc.pid
             atomic_write_json(meta_path, meta)
+            # Only signal ready AFTER child process actually spawned & child_pid persisted.
+            notify_ready(b"R")
 
             assert proc.stdin is not None
             try:
@@ -463,44 +742,63 @@ def run_job_sync(job_dir: Path) -> int:
                     break
                 time.sleep(0.2)
 
-            rc = proc.wait(timeout=5)
+            rc = ensure_child_reaped(proc)
+            if rc is None:
+                rc = -1
     except Exception as exc:
         rc = -1
         with stderr_path.open("a", encoding="utf-8") as err_f:
             err_f.write(f"\n[codex_bridge error] {exc}\n")
+        ensure_child_reaped(proc)
     finally:
+        notify_ready(b"E")
+        ensure_child_reaped(proc)
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
 
     duration_s = round(time.monotonic() - started_mono, 2)
     parsed = parse_events_jsonl(events_path)
 
-    # Fallback: if -o file missing/empty but events.jsonl has last agent_message, write it.
-    last_msg_text = ""
+    raw_last_msg = ""
     if last_msg_path.is_file():
-        last_msg_text = last_msg_path.read_text(encoding="utf-8", errors="replace").strip()
-    if not last_msg_text and parsed["last_agent_message"]:
-        last_msg_text = parsed["last_agent_message"].strip()
-        last_msg_path.write_text(last_msg_text + "\n", encoding="utf-8")
+        raw_last_msg = read_raw_text(last_msg_path)
+    if not raw_last_msg.strip() and parsed["last_agent_message"]:
+        raw_last_msg = parsed["last_agent_message"]
+        with last_msg_path.open("w", encoding="utf-8", newline="") as lf:
+            lf.write(raw_last_msg if raw_last_msg.endswith("\n") else raw_last_msg + "\n")
+    has_last_msg = bool(raw_last_msg.strip())
 
     session_id = parsed["session_id"] or meta.get("resume_from")
+    errors = list(parsed["errors"])
 
-    # Classify terminal status strictly.
     if cancelled or cancel_marker.exists():
         status = "cancelled"
         exit_code = 130
     elif timed_out:
         status = "timeout"
         exit_code = 124
-    elif rc != 0 or parsed["turn_failed"] or parsed["errors"]:
+    elif rc != 0 or parsed["turn_failed"] or errors:
         status = "failed"
         exit_code = rc if rc != 0 else 1
-    elif parsed["turn_completed"] and bool(last_msg_text):
+    elif parsed["turn_completed"] and has_last_msg:
         status = "succeeded"
         exit_code = 0
     else:
         status = "incomplete"
         exit_code = 2
+
+    if role == "review" and status == "succeeded":
+        verdict, verdict_err = extract_review_verdict(raw_last_msg)
+        meta["review_verdict"] = verdict
+        if verdict_err:
+            status = "incomplete"
+            exit_code = 2
+            errors.append(verdict_err)
 
     meta["status"] = status
     meta["exit_code"] = exit_code
@@ -510,9 +808,8 @@ def run_job_sync(job_dir: Path) -> int:
     meta["session_id"] = session_id
     meta["usage"] = parsed["usage"]
     meta["command_count"] = parsed["command_count"]
-    meta["errors"] = parsed["errors"]
-    if role == "review" and last_msg_text:
-        meta["review_verdict"] = extract_review_verdict(last_msg_text)
+    meta["result_chars"] = len(raw_last_msg.strip())
+    meta["errors"] = errors
     atomic_write_json(meta_path, meta)
     append_usage_record(meta)
     return exit_code
@@ -524,23 +821,32 @@ def refresh_job_meta(job_dir: Path) -> dict[str, Any]:
         sys.stderr.write(f"ERROR: job not found: {job_dir.name}\n")
         sys.exit(2)
     meta = read_json(meta_path)
-    if meta.get("status") == "running":
+    if meta.get("status") in ("running", "starting"):
+        launcher_alive = meta.get("status") == "starting" and pid_alive(meta.get("launcher_pid"))
         runner_alive = pid_alive(meta.get("runner_pid"))
         child_alive = pid_alive(meta.get("child_pid"))
-        if not runner_alive and not child_alive:
-            # Runner disappeared unexpectedly; derive terminal state from logs.
+        if not launcher_alive and not runner_alive and not child_alive:
+            # Re-read meta.json AFTER confirming active processes exited to prevent
+            # clobbering a terminal state written right before exit.
+            fresh = read_json(meta_path)
+            if fresh.get("status") not in ("running", "starting"):
+                return fresh
+            fresh_launcher_alive = fresh.get("status") == "starting" and pid_alive(fresh.get("launcher_pid"))
+            if fresh_launcher_alive or pid_alive(fresh.get("runner_pid")) or pid_alive(fresh.get("child_pid")):
+                return fresh
             parsed = parse_events_jsonl(job_dir / "events.jsonl")
-            meta["session_id"] = parsed["session_id"] or meta.get("resume_from")
-            meta["usage"] = parsed["usage"]
-            meta["errors"] = parsed["errors"] or ["runner process exited unexpectedly"]
+            fresh["session_id"] = parsed["session_id"] or fresh.get("resume_from")
+            fresh["usage"] = parsed["usage"]
+            fresh["errors"] = parsed["errors"] or ["runner process exited before finalizing job state"]
             if (job_dir / ".cancelled").exists():
-                meta["status"] = "cancelled"
-                meta["exit_code"] = 130
+                fresh["status"] = "cancelled"
+                fresh["exit_code"] = 130
             else:
-                meta["status"] = "incomplete"
-                meta["exit_code"] = 2
-            meta["ended_at"] = now_iso()
-            atomic_write_json(meta_path, meta)
+                fresh["status"] = "incomplete"
+                fresh["exit_code"] = 2
+            fresh["ended_at"] = now_iso()
+            atomic_write_json(meta_path, fresh)
+            return fresh
     return meta
 
 
@@ -552,7 +858,7 @@ def format_summary_output(job_dir: Path, meta: dict[str, Any], max_chars: int, j
         out["events_file"] = str(job_dir / "events.jsonl")
         out["stderr_file"] = str(job_dir / "stderr.log")
         if last_msg_path.is_file():
-            text = last_msg_path.read_text(encoding="utf-8", errors="replace").strip()
+            text = read_raw_text(last_msg_path).strip()
             out["last_message"] = text[:max_chars] if max_chars > 0 else text
             out["last_message_truncated"] = max_chars > 0 and len(text) > max_chars
         print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -563,21 +869,23 @@ def format_summary_output(job_dir: Path, meta: dict[str, Any], max_chars: int, j
         f"role: {meta.get('role')}",
         f"status: {meta.get('status')}",
         f"session_id: {meta.get('session_id') or 'N/A'}",
+        f"round: {meta.get('round') or 1}",
         f"workdir: {meta.get('workdir')}",
         f"sandbox: {meta.get('sandbox')}",
-        f"model: {meta.get('model') or '(codex config default)'}",
+        f"model: {meta.get('effective_model') or meta.get('model') or '(codex config default)'}",
         f"effort: {meta.get('effort')}",
     ]
+    if meta.get("task_id"):
+        lines.append(f"task_id: {meta['task_id']}")
+    if meta.get("parent_job_id"):
+        lines.append(f"parent_job_id: {meta['parent_job_id']}")
     if meta.get("duration_s") is not None:
         lines.append(f"duration_s: {meta['duration_s']}")
     if meta.get("review_verdict"):
         lines.append(f"review_verdict: {meta['review_verdict']}")
     if meta.get("usage"):
         u = meta["usage"]
-        lines.append(
-            "usage: "
-            + ", ".join(f"{k}={v}" for k, v in u.items())
-        )
+        lines.append("usage: " + ", ".join(f"{k}={v}" for k, v in u.items()))
     lines.append(f"log_dir: {job_dir}")
 
     if meta.get("errors"):
@@ -590,7 +898,7 @@ def format_summary_output(job_dir: Path, meta: dict[str, Any], max_chars: int, j
 
     last_msg_path = job_dir / "last_message.md"
     if last_msg_path.is_file():
-        text = last_msg_path.read_text(encoding="utf-8", errors="replace").strip()
+        text = read_raw_text(last_msg_path).strip()
         if text:
             print("\n--- RESULT ---")
             if max_chars > 0 and len(text) > max_chars:
@@ -635,6 +943,8 @@ def handle_invoke(role: str, argv: list[str]) -> int:
         default=DEFAULT_TIMEOUT[role],
         help=f"Timeout in seconds, 0 disables (default: {DEFAULT_TIMEOUT[role]})",
     )
+    parser.add_argument("--task-id", default=None, help="Optional correlation task ID across ask/worker/review")
+    parser.add_argument("--phase", default=None, help="Optional phase label (e.g. design, impl, review)")
     parser.add_argument("--bg", action="store_true", help="Run detached in background and return job_id immediately")
     parser.add_argument("--skip-git-repo-check", action="store_true", help="Allow running outside a Git repository")
     parser.add_argument("--json-summary", action="store_true", help="Print structured JSON summary")
@@ -645,8 +955,14 @@ def handle_invoke(role: str, argv: list[str]) -> int:
         help=f"Max response chars printed to stdout (0=unlimited, default: {DEFAULT_MAX_OUTPUT_CHARS})",
     )
 
+    if role in ("ask", "worker"):
+        parser.add_argument(
+            "--resume",
+            dest="resume_id",
+            default=None,
+            help=f"Resume an existing Codex {role} session ID (validated against local records)",
+        )
     if role == "worker":
-        parser.add_argument("--resume", dest="resume_id", default=None, help="Resume an existing Codex worker session ID")
         parser.add_argument("--add-dir", action="append", default=[], help="Additional writable directory (repeatable)")
         parser.add_argument("--worktree", action="store_true", help="Run in a new Codex-managed Git worktree")
     elif role == "review":
@@ -664,7 +980,6 @@ def handle_invoke(role: str, argv: list[str]) -> int:
     in_git = is_git_repo(workdir)
     skip_git = bool(args.skip_git_repo_check)
     if not in_git and role == "ask":
-        # Read-only analysis is safe outside git repos.
         skip_git = True
     elif not in_git and not skip_git:
         sys.stderr.write(
@@ -672,9 +987,54 @@ def handle_invoke(role: str, argv: list[str]) -> int:
         )
         return 2
 
-    raw_task = read_task_text(args.task, args.task_file)
+    resume_id = getattr(args, "resume_id", None)
+    if resume_id is not None and getattr(args, "add_dir", []):
+        sys.stderr.write(
+            "ERROR: `codex-worker --resume` does not support `--add-dir` (native `codex exec resume` has no `--add-dir` option).\n"
+        )
+        return 2
+
+    parent_job_id: str | None = None
+    round_num = 1
+    task_id = args.task_id
+    lock_fd: int | None = None
+
+    try:
+        # Validate profile exists early before creating job state
+        profile_cfg = load_profile_config(ROLE_PROFILE[role])
+    except Exception as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 2
+
+    if resume_id is not None:
+        try:
+            resume_id = normalize_session_id(resume_id)
+            # Acquire session lock BEFORE inspecting history to eliminate round/parent races.
+            lock_fd = acquire_session_lock(resume_id)
+            parent_job_id, round_num, inherited_task_id = resolve_resume_history(role, resume_id, workdir)
+            if not task_id and inherited_task_id:
+                task_id = inherited_task_id
+        except Exception as exc:
+            if lock_fd is not None:
+                try:
+                    os.close(lock_fd)
+                except OSError:
+                    pass
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 2
+
+    try:
+        raw_task = read_task_text(args.task, args.task_file)
+    except SystemExit:
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+        raise
     prompt = build_prompt(role, raw_task, args)
     codex_bin = find_codex_bin()
+    effective_model = args.model or profile_cfg.get("model")
 
     ensure_state_dirs()
     job_id = make_job_id(role)
@@ -684,28 +1044,38 @@ def handle_invoke(role: str, argv: list[str]) -> int:
 
     meta: dict[str, Any] = {
         "job_id": job_id,
+        "task_id": task_id,
+        "parent_job_id": parent_job_id,
         "role": role,
+        "phase": args.phase or role,
+        "round": round_num,
         "status": "starting",
         "workdir": str(workdir),
         "sandbox": ROLE_SANDBOX[role],
         "profile": ROLE_PROFILE[role],
+        "requested_model": args.model,
         "model": args.model,
+        "effective_model": str(effective_model) if effective_model else None,
         "effort": args.effort,
         "timeout_s": args.timeout,
-        "resume_from": getattr(args, "resume_id", None),
+        "resume_from": resume_id,
         "add_dirs": getattr(args, "add_dir", []),
         "use_worktree": bool(getattr(args, "worktree", False)),
         "skip_git_repo_check": skip_git,
         "codex_bin": codex_bin,
         "auth_mode": "chatgpt_native_env_sanitized",
+        "prompt_chars": len(prompt),
+        "result_chars": None,
+        "command_count": 0,
         "created_at": now_iso(),
         "started_at": None,
         "ended_at": None,
         "duration_s": None,
+        "launcher_pid": os.getpid(),
         "runner_pid": None,
         "child_pid": None,
         "child_pgid": None,
-        "session_id": getattr(args, "resume_id", None),
+        "session_id": resume_id,
         "exit_code": None,
         "usage": None,
         "errors": [],
@@ -714,22 +1084,72 @@ def handle_invoke(role: str, argv: list[str]) -> int:
 
     if args.bg:
         runner_log = job_dir / "runner.log"
-        with runner_log.open("wb") as rl:
-            runner = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "_run", str(job_dir)],
-                stdin=subprocess.DEVNULL,
-                stdout=rl,
-                stderr=rl,
-                start_new_session=True,
-                close_fds=True,
-            )
-        meta["status"] = "running"
-        meta["runner_pid"] = runner.pid
-        atomic_write_json(job_dir / "meta.json", meta)
-        format_summary_output(job_dir, meta, max_chars=args.max_chars, json_summary=args.json_summary)
+        ready_r, ready_w = os.pipe()
+        os.set_inheritable(ready_w, True)
+        runner_cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "_run",
+            str(job_dir),
+            "--ready-fd",
+            str(ready_w),
+        ]
+        pass_fds_list: list[int] = [ready_w]
+        if lock_fd is not None:
+            os.set_inheritable(lock_fd, True)
+            runner_cmd.extend(["--lock-fd", str(lock_fd)])
+            pass_fds_list.append(lock_fd)
+        runner: subprocess.Popen[bytes] | None = None
+        try:
+            with runner_log.open("wb") as rl:
+                runner = subprocess.Popen(
+                    runner_cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=rl,
+                    stderr=rl,
+                    start_new_session=True,
+                    close_fds=True,
+                    pass_fds=tuple(pass_fds_list),
+                )
+        except Exception as exc:
+            os.close(ready_r)
+            meta["status"] = "failed"
+            meta["exit_code"] = 2
+            meta["ended_at"] = now_iso()
+            meta["errors"] = [f"failed to launch background runner: {exc}"]
+            atomic_write_json(job_dir / "meta.json", meta)
+            append_usage_record(meta)
+            format_summary_output(job_dir, meta, max_chars=args.max_chars, json_summary=args.json_summary)
+            return 2
+        finally:
+            os.close(ready_w)
+            if lock_fd is not None:
+                os.close(lock_fd)
+        # Wait for runner handshake (1 byte): b"R"=running, b"E"=startup failed, b""=EOF crash.
+        try:
+            ready_byte = os.read(ready_r, 1)
+        finally:
+            os.close(ready_r)
+        if ready_byte != b"R":
+            if runner is not None:
+                try:
+                    runner.wait(timeout=5)
+                except Exception:
+                    pass
+            latest_meta = refresh_job_meta(job_dir)
+            if latest_meta.get("status") == "starting":
+                latest_meta["status"] = "failed"
+                latest_meta["exit_code"] = 2
+                latest_meta["ended_at"] = now_iso()
+                latest_meta["errors"] = latest_meta.get("errors") or ["background runner exited during startup handshake"]
+                atomic_write_json(job_dir / "meta.json", latest_meta)
+            format_summary_output(job_dir, latest_meta, max_chars=args.max_chars, json_summary=args.json_summary)
+            return int(latest_meta.get("exit_code") or 2)
+        latest_meta = refresh_job_meta(job_dir)
+        format_summary_output(job_dir, latest_meta, max_chars=args.max_chars, json_summary=args.json_summary)
         return 0
 
-    exit_code = run_job_sync(job_dir)
+    exit_code = run_job_sync(job_dir, lock_fd=lock_fd)
     final_meta = read_json(job_dir / "meta.json")
     format_summary_output(job_dir, final_meta, max_chars=args.max_chars, json_summary=args.json_summary)
     return exit_code
@@ -781,11 +1201,12 @@ def handle_job(argv: list[str]) -> int:
         if not items:
             print("(no jobs)")
             return 0
-        print(f"{'JOB_ID':<32} {'ROLE':<7} {'STATUS':<11} {'DUR(s)':<8} {'SESSION_ID':<38} WORKDIR")
+        print(f"{'JOB_ID':<32} {'ROLE':<7} {'R':<3} {'STATUS':<11} {'DUR(s)':<8} {'SESSION_ID':<38} WORKDIR")
         for m in items:
             dur = "-" if m.get("duration_s") is None else str(m["duration_s"])
             sid = m.get("session_id") or "-"
-            print(f"{m['job_id']:<32} {m['role']:<7} {m['status']:<11} {dur:<8} {sid:<38} {m['workdir']}")
+            rnd = str(m.get("round") or 1)
+            print(f"{m['job_id']:<32} {m['role']:<7} {rnd:<3} {m['status']:<11} {dur:<8} {sid:<38} {m['workdir']}")
         return 0
 
     if args.action == "clean":
@@ -817,7 +1238,7 @@ def handle_job(argv: list[str]) -> int:
         start = time.monotonic()
         while True:
             meta = refresh_job_meta(job_dir)
-            if meta.get("status") != "running" and meta.get("status") != "starting":
+            if meta.get("status") not in ("running", "starting"):
                 break
             if args.timeout > 0 and (time.monotonic() - start) >= args.timeout:
                 sys.stderr.write(f"WAIT_TIMEOUT: job {args.job_id} is still running.\n")
@@ -837,7 +1258,7 @@ def handle_job(argv: list[str]) -> int:
         if not target.is_file():
             sys.stderr.write(f"No file yet: {target}\n")
             return 1
-        text = target.read_text(encoding="utf-8", errors="replace")
+        text = read_raw_text(target)
         if args.tail > 0:
             lines = text.splitlines()
             print("\n".join(lines[-args.tail :]))
@@ -863,19 +1284,15 @@ def handle_job(argv: list[str]) -> int:
                 os.kill(int(runner_pid), signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        # Wait briefly for runner to finalize meta.json
-        for _ in range(15):
+        for _ in range(20):
             meta = refresh_job_meta(job_dir)
-            if meta.get("status") != "running":
+            if meta.get("status") not in ("running", "starting"):
                 break
             time.sleep(0.2)
-        if meta.get("status") == "running":
-            meta["status"] = "cancelled"
-            meta["exit_code"] = 130
-            meta["ended_at"] = now_iso()
-            atomic_write_json(job_dir / "meta.json", meta)
+        # Never overwrite meta.json while runner/child is still alive; only refresh after confirming exit.
+        meta = refresh_job_meta(job_dir)
         print(f"job_id: {args.job_id}\nstatus: {meta.get('status')}")
-        return 0
+        return 0 if meta.get("status") not in ("running", "starting") else 1
 
     return 2
 
@@ -891,9 +1308,12 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "job":
         return handle_job(rest)
     if cmd == "_run":
-        if len(rest) != 1:
-            return 2
-        return run_job_sync(Path(rest[0]))
+        p = argparse.ArgumentParser(prog="codex_bridge.py _run")
+        p.add_argument("job_dir")
+        p.add_argument("--lock-fd", type=int, default=None)
+        p.add_argument("--ready-fd", type=int, default=None)
+        ns = p.parse_args(rest)
+        return run_job_sync(Path(ns.job_dir), lock_fd=ns.lock_fd, ready_fd=ns.ready_fd)
     sys.stderr.write(f"Unknown command: {cmd}\n")
     return 2
 
