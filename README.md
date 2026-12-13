@@ -1,5 +1,7 @@
 # AGY–Codex 多模型协作系统（v1.0 & v2.0）
 
+> **For AI Agents**: [llms.txt](llms.txt)（精简机器索引与非交互命令） · [AGENTS.md](AGENTS.md)（Agent 安装、开发约束与自检规范）
+
 一套轻量化、全局可用、零外部依赖的 **Antigravity CLI (AGY / Gemini) + Codex CLI (GPT)** 多模型原生协作方案，适合软件开发、AI 科研、计算机视觉、深度学习、机器人系统、算法实现与模型部署场景。
 
 > **为什么同时保留 v1.0 与 v2.0？**
@@ -38,7 +40,9 @@
 
 ```text
 agy-codex-collab/
-├── README.md
+├── README.md                                     # 面向人类读者的说明文档
+├── llms.txt                                      # 面向 AI Agent 的精简项目索引与非交互契约
+├── AGENTS.md                                     # 面向 AI Agent 的安装、安全不变式与修改指南
 ├── LICENSE
 ├── install.sh                                    # 一键安装与版本切换 (--version v1|v2)
 ├── uninstall.sh                                  # 一键卸载 (--purge-state 可清日志)

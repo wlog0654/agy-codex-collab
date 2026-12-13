@@ -1,0 +1,55 @@
+# agy-codex-collab
+
+> Lightweight, zero-dependency Linux bridge and configuration kit connecting Antigravity CLI (AGY / Gemini) with native OpenAI Codex CLI (GPT) using each tool's official subscription auth and OS-level sandboxing. Supports both v1.0 (master-worker) and v2.0 (dual-core partner) collaboration paradigms.
+
+## Core Facts
+- Platform: Linux (tested on Ubuntu 24.04 + Bash)
+- Runtime requirements: `python3 >= 3.11` (stdlib only, uses `tomllib` & `fcntl`), `git`, authenticated `agy` CLI, authenticated `codex` CLI (`codex login status` -> `Logged in using ChatGPT`)
+- Auth guarantee: Strips `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, `OPENAI_PROJECT`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` before invoking `codex exec` so native ChatGPT subscription auth is used.
+- Non-invasive install: Never modifies `~/.codex/config.toml`, `~/.codex/AGENTS.md`, `~/.codex/auth.json`, `~/.claude/`, or CCSwitch configs.
+
+## Paradigm Versions
+- `v1` (`v1.0`, `versions/v1/`): Master-Worker paradigm. Gemini acts as sole technical decision-maker; Codex implements well-specified tasks. Best for execution-oriented or older Codex models.
+- `v2` (`v2.0`, default, `versions/v2/`): Dual-Core Partner paradigm (targets `gpt-6.3-astra`). AGY stays sole user-facing entry; GPT acts as Staff Engineer with co-decision rights, dual-signed external contracts, symmetric `BLOCK`/`RESERVATION`/`ADVISORY` objections, `A + D` risk-driven review (covering Gemini's own high-risk edits), progress-driven convergence (no hard round caps), and proportional verification.
+
+## Non-Interactive Setup & Verification Commands
+- Install v2.0 (default): `bash install.sh` or `bash install.sh --version v2`
+- Install/switch to v1.0: `bash install.sh --version v1`
+- Zero-quota self-check: `bash verify.sh`
+- Live read-only smoke test: `bash verify.sh --live`
+- Uninstall (keep job logs): `bash ~/.local/share/agy-codex/uninstall.sh`
+- Uninstall (purge logs): `bash ~/.local/share/agy-codex/uninstall.sh --purge-state`
+
+## Installed CLI Commands (`~/.local/bin/`)
+- `codex-ask <dir> [--resume <uuid>] [--effort low|medium|high|xhigh|max] [-m <model>] [--task-id <id>] [--bg] [--json-summary] "<prompt>"`
+  - Sandbox: `read-only` (OS-enforced). Default effort: `high`. `--resume` validates local `ask` origin, identical resolved `workdir`, canonical UUID, atomic session flock, and re-passes `read-only` + `developer_instructions`.
+- `codex-worker <dir> [--resume <uuid>] [--add-dir <dir>] [--worktree] [--effort ...] [-m <model>] [--task-id <id>] [--bg] [--json-summary] "<prompt>"`
+  - Sandbox: `workspace-write` (OS-enforced). Default effort: `medium`. `--resume` rejects `--add-dir` and cross-role/cross-workdir sessions.
+- `codex-review <dir> [--uncommitted | --base <ref> | --commit <sha>] [--effort ...] [-m <model>] [--task-id <id>] [--bg] [--json-summary] "<prompt>"`
+  - Sandbox: `read-only` (OS-enforced). Always starts a fresh session (`--resume` forbidden). Requires a standalone line `VERDICT: PASS` or `VERDICT: BLOCK` outside fenced/indented code blocks; missing or conflicting verdict exits with status `incomplete` (code 2).
+- `codex-job list|status|wait|output|cancel|clean ...`
+  - Inspects/manages job state under `~/.local/state/agy-codex/jobs/<job_id>/` and real CLI usage telemetry in `~/.local/state/agy-codex/usage.jsonl`.
+
+## Exit Codes & Job Statuses
+- `0`: `succeeded`
+- `1` (or child rc): `failed`
+- `2`: `incomplete` (empty output, missing `turn.completed`, invalid/conflicting review `VERDICT`, or invalid CLI args / rejected `--resume`)
+- `124`: `timeout`
+- `130`: `cancelled`
+
+## Environment Overrides
+- `AGY_CODEX_MODEL`: override default Codex model
+- `AGY_CODEX_ASK_EFFORT` / `AGY_CODEX_WORKER_EFFORT` / `AGY_CODEX_REVIEW_EFFORT`: override default reasoning effort
+- `AGY_CODEX_STATE_DIR`: override state/log directory (default `~/.local/state/agy-codex`)
+- `AGY_CODEX_BIN`: override `codex` binary path (useful for mock testing)
+
+## Repository File Map
+- `README.md`: Human-facing guide and v1.0 vs v2.0 comparison
+- `AGENTS.md`: Instructions for AI coding agents inspecting, installing, or contributing to this repo
+- `install.sh`: Idempotent installer supporting `--version v1|v2`
+- `uninstall.sh`: Clean uninstaller (`--purge-state` optional)
+- `verify.sh`: Zero-quota local verification + optional `--live` check
+- `scripts/codex_bridge.py`: Shared stdlib Python engine for all 4 CLI wrappers
+- `scripts/codex-{ask,worker,review,job}`: Thin POSIX wrappers invoking `$HOME/.local/share/agy-codex/codex_bridge.py`
+- `versions/v1/`: v1.0 Codex profiles (`codex-profiles/*.config.toml`) and AGY rule/skill (`agy-config/`)
+- `versions/v2/`: v2.0 Codex profiles (`codex-profiles/*.config.toml`) and AGY rule/skill (`agy-config/`)
