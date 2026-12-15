@@ -4,20 +4,22 @@ Instructions for AI coding agents reading, installing, or modifying `agy-codex-c
 For a compact index of capabilities, CLI flags, exit codes, and file paths, see `llms.txt`.
 
 ## 1. Repository Purpose & Structure
-- This repository packages a native AGY (Gemini) ↔ Codex CLI (GPT) collaboration bridge with two coexisting collaboration paradigms:
+- This repository packages a native AGY (Gemini) ↔ Codex CLI (GPT) collaboration bridge with three coexisting collaboration paradigms:
   - `versions/v1/`: Master-Worker paradigm (v1.0). Keep intact for users on older or execution-oriented Codex models.
   - `versions/v2/`: Dual-Core Partner paradigm (v2.0, default, targets `gpt-6.3-astra`).
-  - `scripts/`: Shared stdlib-only Python engine (`codex_bridge.py`, Python >= 3.11) and 4 thin wrappers (`codex-ask`, `codex-worker`, `codex-review`, `codex-job`). Both v1 and v2 share `scripts/`.
+  - `versions/v3/`: AGY-Solo + Async Codex Audit paradigm (v3.0, targets scarce Codex quota / abundant AGY quota; 0 automatic Codex calls, anti-hallucination & anti-optimism rules, lightweight `.agy-audit/DECISIONS.md` handle auto-excluded via `.git/info/exclude`, plus async audit Codex profiles).
+  - `scripts/`: Shared stdlib-only Python engine (`codex_bridge.py`, Python >= 3.11) and 4 thin wrappers (`codex-ask`, `codex-worker`, `codex-review`, `codex-job`). All versions (v1, v2, v3) share `scripts/`.
 
 ## 2. Installing or Testing on Behalf of a User
 - Non-interactive install:
   - `bash install.sh` (installs `v2.0` by default)
+  - `bash install.sh --version v3` (installs `v3.0`)
   - `bash install.sh --version v1` (installs `v1.0`)
 - Always verify after install with zero-quota check: `bash verify.sh` (only pass `--live` when verifying real Codex API connectivity).
 - To test `install.sh` safely without modifying the user's real `$HOME`, run with an isolated temp `HOME`:
   ```bash
   TMP_HOME=$(mktemp -d)
-  HOME="$TMP_HOME" PATH="$TMP_HOME/.local/bin:$PATH" bash install.sh --version v2
+  HOME="$TMP_HOME" PATH="$TMP_HOME/.local/bin:$PATH" bash install.sh --version v3
   ```
 
 ## 3. Hard Safety Invariants (Must Not Be Weakened)

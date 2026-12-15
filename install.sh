@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# AGY-Codex 多模型协作系统一键安装脚本（支持 v1.0 与 v2.0 共存及一键切换）
+# AGY-Codex 多模型协作系统一键安装脚本（支持 v1.0 / v2.0 / v3.0 共存及一键切换）
 # 仅新增/更新本套件管理的文件，不修改现有 ~/.codex/config.toml、~/.codex/AGENTS.md、~/.codex/auth.json 或其他 CLI 配置。
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,7 +11,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --version|-v)
       if [[ $# -lt 2 ]]; then
-        echo "ERROR: $1 需要参数 (v1 或 v2)" >&2
+        echo "ERROR: $1 需要参数 (v1、v2 或 v3)" >&2
         exit 2
       fi
       VERSION_INPUT="$2"
@@ -23,13 +23,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'USAGE'
-Usage: bash install.sh [--version v1|v2]
+Usage: bash install.sh [--version v1|v2|v3]
 
 Options:
-  -v, --version <v1|v2>   选择协作范式版本（默认: v2）
-                          - v1 / v1.0 : 主控-执行范式（Gemini 主控定方案，Codex 专注工程实现；适配偏执行型或上代模型）
-                          - v2 / v2.0 : 双核合伙人范式（Gemini 主交互 + GPT-6.3-Astra Staff Engineer 共同决策、双签契约、A+D 审查、进展驱动收敛）
-  -h, --help              显示此帮助
+  -v, --version <v1|v2|v3>  选择协作范式版本（默认: v2）
+                            - v1 / v1.0 : 主控-执行范式（Gemini 主控定方案，Codex 专注工程实现；适配偏执行型或上代模型）
+                            - v2 / v2.0 : 双核合伙人范式（Gemini 主交互 + GPT-6.3-Astra Staff Engineer 共同决策、双签契约、A+D 审查、进展驱动收敛）
+                            - v3 / v3.0 : AGY 单核深耕 + 异步审计范式（Codex 额度紧缺时默认 0 调用，强化反幻觉/反乐观与红队自审，维护 .agy-audit/DECISIONS.md 供 Codex 有额度时大方向与真实性审计）
+  -h, --help                显示此帮助
 USAGE
       exit 0
       ;;
@@ -49,8 +50,12 @@ case "$VERSION_INPUT" in
     VER_DIR="v2"
     VER_LABEL="v2.0"
     ;;
+  v3|v3.0|3|3.0)
+    VER_DIR="v3"
+    VER_LABEL="v3.0"
+    ;;
   *)
-    echo "ERROR: 不支持的版本 '$VERSION_INPUT'，仅支持 v1 (v1.0) 或 v2 (v2.0)。" >&2
+    echo "ERROR: 不支持的版本 '$VERSION_INPUT'，仅支持 v1 (v1.0)、v2 (v2.0) 或 v3 (v3.0)。" >&2
     exit 2
     ;;
 esac
@@ -134,7 +139,7 @@ echo "  - Codex 配置: $CODEX_DIR/agy-{ask,worker,review}.config.toml"
 echo "  - AGY 规则: $AGY_RULES_DIR/codex-collab.md"
 echo "  - AGY Skill: $AGY_SKILL_DIR/SKILL.md"
 echo "  - 卸载脚本: $SHARE_DIR/uninstall.sh"
-echo "  - 版本切换: 随时运行 'bash $KIT_DIR/install.sh --version v1' 或 '--version v2' 切换"
+echo "  - 版本切换: 随时运行 'bash $KIT_DIR/install.sh --version v1'、'--version v2' 或 '--version v3' 切换"
 
 # 7. PATH 检查提示
 case ":$PATH:" in

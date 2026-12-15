@@ -1,6 +1,6 @@
 # agy-codex-collab
 
-> Lightweight, zero-dependency Linux bridge and configuration kit connecting Antigravity CLI (AGY / Gemini) with native OpenAI Codex CLI (GPT) using each tool's official subscription auth and OS-level sandboxing. Supports both v1.0 (master-worker) and v2.0 (dual-core partner) collaboration paradigms.
+> Lightweight, zero-dependency Linux bridge and configuration kit connecting Antigravity CLI (AGY / Gemini) with native OpenAI Codex CLI (GPT) using each tool's official subscription auth and OS-level sandboxing. Supports v1.0 (master-worker), v2.0 (dual-core partner), and v3.0 (AGY-solo + async Codex audit trail) collaboration paradigms.
 
 ## Core Facts
 - Platform: Linux (tested on Ubuntu 24.04 + Bash)
@@ -11,9 +11,11 @@
 ## Paradigm Versions
 - `v1` (`v1.0`, `versions/v1/`): Master-Worker paradigm. Gemini acts as sole technical decision-maker; Codex implements well-specified tasks. Best for execution-oriented or older Codex models.
 - `v2` (`v2.0`, default, `versions/v2/`): Dual-Core Partner paradigm (targets `gpt-6.3-astra`). AGY stays sole user-facing entry; GPT acts as Staff Engineer with co-decision rights, dual-signed external contracts, symmetric `BLOCK`/`RESERVATION`/`ADVISORY` objections, `A + D` risk-driven review (covering Gemini's own high-risk edits), progress-driven convergence (no hard round caps), and proportional verification.
+- `v3` (`v3.0`, `versions/v3/`): AGY-Solo + Async Codex Audit paradigm (for when Codex quota is scarce and AGY quota is abundant). Enforces 0 automatic Codex calls (explicit user authorization required for any bridge call), hard anti-hallucination & anti-optimism rules (`VERIFIED`/`NOT RUN`/`ASSUMED` ledgers, verify-before-write, no silent fallbacks, skeptical AGY red-team self-audit), and maintains a lightweight project-local `.agy-audit/DECISIONS.md` (auto-added to `.git/info/exclude`) capturing macro direction, rejected alternatives, contracts, and open risks for future interactive `codex` or bridged `codex-review`/`codex-ask` audits.
 
 ## Non-Interactive Setup & Verification Commands
 - Install v2.0 (default): `bash install.sh` or `bash install.sh --version v2`
+- Install/switch to v3.0: `bash install.sh --version v3`
 - Install/switch to v1.0: `bash install.sh --version v1`
 - Zero-quota self-check: `bash verify.sh`
 - Live read-only smoke test: `bash verify.sh --live`
@@ -44,12 +46,13 @@
 - `AGY_CODEX_BIN`: override `codex` binary path (useful for mock testing)
 
 ## Repository File Map
-- `README.md`: Human-facing guide and v1.0 vs v2.0 comparison
+- `README.md`: Human-facing guide and v1.0 / v2.0 / v3.0 comparison
 - `AGENTS.md`: Instructions for AI coding agents inspecting, installing, or contributing to this repo
-- `install.sh`: Idempotent installer supporting `--version v1|v2`
+- `install.sh`: Idempotent installer supporting `--version v1|v2|v3`
 - `uninstall.sh`: Clean uninstaller (`--purge-state` optional)
 - `verify.sh`: Zero-quota local verification + optional `--live` check
 - `scripts/codex_bridge.py`: Shared stdlib Python engine for all 4 CLI wrappers
 - `scripts/codex-{ask,worker,review,job}`: Thin POSIX wrappers invoking `$HOME/.local/share/agy-codex/codex_bridge.py`
 - `versions/v1/`: v1.0 Codex profiles (`codex-profiles/*.config.toml`) and AGY rule/skill (`agy-config/`)
 - `versions/v2/`: v2.0 Codex profiles (`codex-profiles/*.config.toml`) and AGY rule/skill (`agy-config/`)
+- `versions/v3/`: v3.0 Async-audit Codex profiles (`codex-profiles/*.config.toml`) and AGY-solo anti-hallucination rule/skill (`agy-config/`)

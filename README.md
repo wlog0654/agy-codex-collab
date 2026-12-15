@@ -1,31 +1,39 @@
-# AGY–Codex 多模型协作系统（v1.0 & v2.0）
+# AGY–Codex 多模型协作系统（v1.0 / v2.0 / v3.0）
 
 > **For AI Agents**: [llms.txt](llms.txt)（精简机器索引与非交互命令） · [AGENTS.md](AGENTS.md)（Agent 安装、开发约束与自检规范）
 
 一套轻量化、全局可用、零外部依赖的 **Antigravity CLI (AGY / Gemini) + Codex CLI (GPT)** 多模型原生协作方案，适合软件开发、AI 科研、计算机视觉、深度学习、机器人系统、算法实现与模型部署场景。
 
-> **为什么同时保留 v1.0 与 v2.0？**
-> AGY 与 Codex 的最佳分工取决于两端模型的真实能力边界。本仓库同时维护两代协作范式，并共享同一套加固版底层桥接引擎，你可以按当前使用的模型随时一键切换。
+> **为什么同时保留 v1.0、v2.0 与 v3.0？**
+> AGY 与 Codex 的最佳分工不仅取决于两端模型的真实能力边界，也取决于两侧的实际额度情况。本仓库同时维护三代协作范式，并共享同一套加固版底层桥接引擎，你可以按当前模型与额度情况随时一键切换。
 
 ---
 
-## v1.0 vs v2.0 范式对比与选型
+## v1.0 vs v2.0 vs v3.0 范式对比与选型
 
-| 维度 | **v1.0（主控–执行范式）** | **v2.0（双核合伙人范式 · 默认）** |
-| :--- | :--- | :--- |
-| **适配模型组合** | Gemini 主控 + 偏执行型/上代 Codex 模型（如 `gpt-6.2-sol`） | Gemini 4 Neon + 强推理工程模型（默认 **`gpt-6.3-astra`**） |
-| **角色关系** | Gemini 为唯一技术决策者，先定方案，Codex 按规格精准落地 | 单口对用户保留 AGY，**取消 Gemini 唯一技术决策者定位**；GPT 升级为 **Staff Engineer**，参与重大共同决策 |
-| **外部契约与异议权** | Gemini 定义接口与验收，Codex 发现错误可汇报 | 跨职责外部契约**双签**（Gemini 主导易用性/目标，GPT 主导不变式/可靠性）；双方对等享有 **`BLOCK / RESERVATION / ADVISORY`** 三级技术异议权 |
-| **模式 B（工程实现）** | 传递完整确定方案，避免重设计 | 拆分为 **硬约束 / 设计建议 / 自主空间** 三层，Worker 授权范围内自主设计并分级纠偏，内置单里程碑防膨胀与工具输出限量纪律 |
-| **模式 C（重大决策）** | 单轮并行独立方案 → Gemini 整合 | 首轮独立防锚定（含“什么证据会改变我的判断”）→ 仅实质分歧时用 **`codex-ask --resume`** 精简增量收敛 |
-| **模式 D（独立审查）** | 主要覆盖 Worker 改动，默认最多 2 轮 | **正交风险驱动**：同时覆盖 Worker 与 **Gemini 自己写的关键代码（`A + D`）** |
-| **轮次与控额机制** | 固定轮次上限（审查最多 2 轮） | **脚本守边界，主控管收敛，任务进展决定轮次**（无死板数字封死，无增量即暂停重审任务拆分，成本全程可观测） |
-| **验证与审查尺度** | 统一验收流程 | **比例验证 + 反过度防御**：按风险分级（简单显然正确仅查 diff，外部耦合/基建/科研核心严格实测），审查禁止为极端理论假设阻塞交付 |
-| **安装命令** | `bash install.sh --version v1` | `bash install.sh` 或 `bash install.sh --version v2` |
+| 维度 | **v1.0（主控–执行范式）** | **v2.0（双核合伙人范式 · 默认）** | **v3.0（AGY 单核深耕 + 异步审计范式）** |
+| :--- | :--- | :--- | :--- |
+| **适用场景 / 模型组合** | Gemini 主控 + 偏执行型/上代 Codex 模型（如 `gpt-6.2-sol`） | 两侧额度均充裕：Gemini 4 Neon + 强推理工程模型（默认 **`gpt-6.3-astra`**） | **Codex 额度紧缺、AGY 额度充足**：平时主用 AGY 推进，等 Codex 有额度时异步纠偏大方向 |
+| **角色关系与调用策略** | Gemini 为唯一技术决策者，先定方案，Codex 按规格精准落地 | 单口对用户保留 AGY，GPT 升级为 **Staff Engineer** 共同决策、双签外部契约 | **默认 0 次 Codex 自动调用**；AGY 独立完成全流程，严禁未经用户明确指令自动调 Codex |
+| **防方向走偏机制** | 双模型独立推理（模式 C） | 首轮独立防锚定 + `codex-ask --resume` 增量收敛 + 三级异议权 | 维护极轻量 **`.agy-audit/DECISIONS.md`**（自动写入 `.git/info/exclude` 防污染），只记大路线、被拒绝方案、外部契约与薄弱点 |
+| **反幻觉与反乐观保障** | 主控复测与最多 2 轮审查 | 比例验证 + `A + D` 正交独立审查 + 进展驱动收敛 | 针对 Gemini 汇报偏乐观与代码幻觉：**写前必核真、禁止静默异常吞噬/伪实现、强制 `VERIFIED / NOT RUN / ASSUMED` 核验账本与薄弱点自曝、用 AGY 充足额度做独立红队自审** |
+| **Codex 介入方式** | 实时按模式 B/C/D 调用 | 实时按正交模式 A/B/C/D 调用 | 额度恢复后**双路径按需消费**：① 直接开交互式 `codex` 一句话审计 `.agy-audit/DECISIONS.md`；② 明确授权 AGY 跑 `codex-review` / `codex-ask`（v3 专用异步审计 Profile） |
+| **安装命令** | `bash install.sh --version v1` | `bash install.sh` 或 `bash install.sh --version v2` | `bash install.sh --version v3` |
 
 ---
 
-## 核心特性（v1.0 / v2.0 共享底座）
+## v3.0 异步审计抓手速览（`.agy-audit/DECISIONS.md`）
+
+当 Codex 额度耗尽时，切换 `bash install.sh --version v3`：
+- **平时 0 Codex 消耗**：AGY 独立推进开发，对高风险改动启用内部对抗式红队自审，并在汇报时强制先给出 `VERIFIED / NOT RUN / ASSUMED` 核验账本与最可能翻车的薄弱点。
+- **轻量大方向抓手**：仅在架构/科研路线拍板、关键选型、外部契约变更或核心里程碑完工时更新 `<project>/.agy-audit/DECISIONS.md`（不贴代码片段，自动写入 `.git/info/exclude` 不污染仓库提交）。
+- **额度恢复后两步纠偏**：
+  1. **方式 A（交互式 `codex`）**：在项目目录打开 `codex`，直接让它读 `.agy-audit/DECISIONS.md` 中所有 `PENDING_CODEX_AUDIT` 条目并结合真实代码审大方向与反幻觉问题（也可只审顶部全局路线极省额度）；
+  2. **方式 B（桥接按需审计）**：明确告诉 AGY 调用 `codex-review`（完整大方向 + 反幻觉审计）或 `codex-ask`（低额度大方向体检），审查后回写条目状态为 `AUDITED_PASS` / `AUDITED_ACTION_REQUIRED`。
+
+---
+
+## 核心特性（v1.0 / v2.0 / v3.0 共享底座）
 
 - **各自走官方原生订阅**：AGY 用 Google 订阅，Codex 用 ChatGPT 订阅；桥接脚本主动剥离 `OPENAI_API_KEY` / `OPENAI_BASE_URL`，不走第三方代理、不误耗付费 API。
 - **真实 OS 级沙箱隔离**：`codex-ask` / `codex-review` 强制 `read-only` 沙箱，`codex-worker` 强制 `workspace-write` 沙箱；不依赖口头提示词，也不改动用户直接使用的 `~/.codex/config.toml` 或 `~/.codex/AGENTS.md`。
@@ -44,7 +52,7 @@ agy-codex-collab/
 ├── llms.txt                                      # 面向 AI Agent 的精简项目索引与非交互契约
 ├── AGENTS.md                                     # 面向 AI Agent 的安装、安全不变式与修改指南
 ├── LICENSE
-├── install.sh                                    # 一键安装与版本切换 (--version v1|v2)
+├── install.sh                                    # 一键安装与版本切换 (--version v1|v2|v3)
 ├── uninstall.sh                                  # 一键卸载 (--purge-state 可清日志)
 ├── verify.sh                                     # 零额度自检脚本 (--live 可做最小真实探测)
 ├── scripts/                                      # 共享加固版桥接引擎与 4 个全局入口
@@ -57,7 +65,10 @@ agy-codex-collab/
     ├── v1/                                       # v1.0 主控-执行范式完整规则/Skill/Profile
     │   ├── codex-profiles/
     │   └── agy-config/
-    └── v2/                                       # v2.0 双核合伙人范式完整规则/Skill/Profile
+    ├── v2/                                       # v2.0 双核合伙人范式完整规则/Skill/Profile
+    │   ├── codex-profiles/
+    │   └── agy-config/
+    └── v3/                                       # v3.0 AGY 单核深耕 + 异步审计范式完整规则/Skill/Profile
         ├── codex-profiles/
         └── agy-config/
 ```
@@ -82,6 +93,9 @@ cd agy-codex-collab
 
 # 安装 v2.0（默认，推荐搭配 gpt-6.3-astra）
 bash install.sh
+
+# 或安装 v3.0（Codex 额度不足时：默认 0 调用 + 反幻觉/反乐观 + .agy-audit/DECISIONS.md 异步审计抓手）
+bash install.sh --version v3
 
 # 或安装 v1.0（主控-执行范式，模型继承 ~/.codex/config.toml）
 bash install.sh --version v1
@@ -137,7 +151,7 @@ codex-job clean --days 14
 
 ## 可选自定义与日志位置
 
-v2.0 Profile 默认使用 `gpt-6.3-astra`，v1.0 Profile 默认继承 `~/.codex/config.toml`。两种版本均可随时用 `-m <model>` 或环境变量覆盖：
+v2.0 / v3.0 Profile 默认使用 `gpt-6.3-astra`，v1.0 Profile 默认继承 `~/.codex/config.toml`。各版本均可随时用 `-m <model>` 或环境变量覆盖：
 
 ```bash
 export AGY_CODEX_MODEL="gpt-6.3-astra"
