@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# AGY-Codex 多模型协作系统一键安装脚本（支持 v1.0 / v2.0 / v3.0 共存及一键切换）
+# AGY-Codex 多模型协作系统一键安装脚本（支持 v1.0 / v2.0 / v3.0 / v4.0 共存及一键切换）
 # 仅新增/更新本套件管理的文件，不修改现有 ~/.codex/config.toml、~/.codex/AGENTS.md、~/.codex/auth.json 或其他 CLI 配置。
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-VERSION_INPUT="v2"
+VERSION_INPUT="v4"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version|-v)
       if [[ $# -lt 2 ]]; then
-        echo "ERROR: $1 需要参数 (v1、v2 或 v3)" >&2
+        echo "ERROR: $1 需要参数 (v1、v2、v3 或 v4)" >&2
         exit 2
       fi
       VERSION_INPUT="$2"
@@ -23,14 +23,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'USAGE'
-Usage: bash install.sh [--version v1|v2|v3]
+Usage: bash install.sh [--version v1|v2|v3|v4]
 
 Options:
-  -v, --version <v1|v2|v3>  选择协作范式版本（默认: v2）
-                            - v1 / v1.0 : 主控-执行范式（Gemini 主控定方案，Codex 专注工程实现；适配偏执行型或上代模型）
-                            - v2 / v2.0 : 双核合伙人范式（Gemini 主交互 + GPT-6.3-Astra Staff Engineer 共同决策、双签契约、A+D 审查、进展驱动收敛）
-                            - v3 / v3.0 : AGY 单核深耕 + 异步审计范式（Codex 额度紧缺时默认 0 调用，强化反幻觉/反乐观与红队自审，维护 .agy-audit/DECISIONS.md 供 Codex 有额度时大方向与真实性审计）
-  -h, --help                显示此帮助
+  -v, --version <v1|v2|v3|v4>  选择协作范式版本（默认: v4）
+                               - v1 / v1.0 : 主控-执行范式（Gemini 主控定方案，Codex 专注工程实现）
+                               - v2 / v2.0 : 双核合伙人范式（Gemini 主交互 + GPT-6.3-Astra 共同决策、双签契约、A+D 审查）
+                               - v3 / v3.0 : AGY 单核深耕 + 异步审计范式（默认 0 调用，强化红队自审与 .agy-audit/DECISIONS.md）
+                               - v4 / v4.0 : 大道至简范式（默认；AGY 全权实现，Codex 仅只读定方案与粗粒度阶段 Review，永不自动调用，仅记录 .agy-codex/NOTES.md 等用户放行）
+  -h, --help                   显示此帮助
 USAGE
       exit 0
       ;;
@@ -54,8 +55,12 @@ case "$VERSION_INPUT" in
     VER_DIR="v3"
     VER_LABEL="v3.0"
     ;;
+  v4|v4.0|4|4.0)
+    VER_DIR="v4"
+    VER_LABEL="v4.0"
+    ;;
   *)
-    echo "ERROR: 不支持的版本 '$VERSION_INPUT'，仅支持 v1 (v1.0)、v2 (v2.0) 或 v3 (v3.0)。" >&2
+    echo "ERROR: 不支持的版本 '$VERSION_INPUT'，仅支持 v1、v2、v3 或 v4。" >&2
     exit 2
     ;;
 esac
@@ -98,6 +103,7 @@ mkdir -p "$BACKUP_DIR" "$BIN_DIR" "$CODEX_DIR" "$AGY_RULES_DIR" "$AGY_SKILL_DIR/
 for pair in \
   "$CODEX_DIR/config.toml:codex-config.toml" \
   "$CODEX_DIR/AGENTS.md:codex-AGENTS.md" \
+  "$CODEX_DIR/agy-worker.config.toml:prev-agy-worker.config.toml" \
   "$HOME/.gemini/config/config.json:gemini-config.json" \
   "$AGY_RULES_DIR/codex-collab.md:prev-codex-collab-rule.md"
 do
@@ -115,33 +121,47 @@ cp "$KIT_DIR/uninstall.sh" "$SHARE_DIR/uninstall.sh"
 printf '%s\n' "$VER_LABEL" > "$SHARE_DIR/VERSION"
 chmod +x "$SHARE_DIR/codex_bridge.py" "$SHARE_DIR/uninstall.sh"
 
-# 4. 安装全局命令入口
-for name in codex-ask codex-worker codex-review codex-job; do
-  cp "$KIT_DIR/scripts/$name" "$BIN_DIR/$name"
-  chmod +x "$BIN_DIR/$name"
-done
+# 4. 按版本安装全局命令入口与 Codex 委派 Profile（不影响直接交互使用 codex）
+if [[ "$VER_DIR" == "v4" ]]; then
+  for name in codex-ask codex-review codex-job; do
+    cp "$KIT_DIR/scripts/$name" "$BIN_DIR/$name"
+    chmod +x "$BIN_DIR/$name"
+  done
+  rm -f "$BIN_DIR/codex-worker" "$CODEX_DIR/agy-worker.config.toml"
+  for prof in agy-ask.config.toml agy-review.config.toml; do
+    cp "$VER_ROOT/codex-profiles/$prof" "$CODEX_DIR/$prof"
+  done
+else
+  for name in codex-ask codex-worker codex-review codex-job; do
+    cp "$KIT_DIR/scripts/$name" "$BIN_DIR/$name"
+    chmod +x "$BIN_DIR/$name"
+  done
+  for prof in agy-ask.config.toml agy-worker.config.toml agy-review.config.toml; do
+    cp "$VER_ROOT/codex-profiles/$prof" "$CODEX_DIR/$prof"
+  done
+fi
 
-# 5. 安装对应版本的 Codex 委派专用 Profile（不影响直接交互使用 codex）
-for prof in agy-ask.config.toml agy-worker.config.toml agy-review.config.toml; do
-  cp "$VER_ROOT/codex-profiles/$prof" "$CODEX_DIR/$prof"
-done
-
-# 6. 安装对应版本的 AGY 第一层全局规则 + 第二层按需加载 Skill
+# 5. 安装对应版本的 AGY 第一层全局规则 + 第二层按需加载 Skill
 cp "$VER_ROOT/agy-config/rules/codex-collab.md" "$AGY_RULES_DIR/codex-collab.md"
 cp "$VER_ROOT/agy-config/skills/codex-collab/SKILL.md" "$AGY_SKILL_DIR/SKILL.md"
 cp "$VER_ROOT/agy-config/skills/codex-collab/references/templates.md" "$AGY_SKILL_DIR/references/templates.md"
 
 echo ""
 echo "安装完成！当前激活协作范式：$VER_LABEL"
-echo "  - 全局命令: $BIN_DIR/codex-{ask,worker,review,job}"
+if [[ "$VER_DIR" == "v4" ]]; then
+  echo "  - 全局命令: $BIN_DIR/codex-{ask,review,job}（v4.0 纯只读模式，不安装 codex-worker）"
+  echo "  - Codex 配置: $CODEX_DIR/agy-{ask,review}.config.toml"
+else
+  echo "  - 全局命令: $BIN_DIR/codex-{ask,worker,review,job}"
+  echo "  - Codex 配置: $CODEX_DIR/agy-{ask,worker,review}.config.toml"
+fi
 echo "  - 核心引擎: $SHARE_DIR/codex_bridge.py (统一加固版)"
-echo "  - Codex 配置: $CODEX_DIR/agy-{ask,worker,review}.config.toml"
 echo "  - AGY 规则: $AGY_RULES_DIR/codex-collab.md"
 echo "  - AGY Skill: $AGY_SKILL_DIR/SKILL.md"
 echo "  - 卸载脚本: $SHARE_DIR/uninstall.sh"
-echo "  - 版本切换: 随时运行 'bash $KIT_DIR/install.sh --version v1'、'--version v2' 或 '--version v3' 切换"
+echo "  - 版本切换: 随时运行 'bash $KIT_DIR/install.sh --version v1|v2|v3|v4' 切换"
 
-# 7. PATH 检查提示
+# 6. PATH 检查提示
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)

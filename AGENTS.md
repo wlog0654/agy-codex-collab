@@ -4,26 +4,26 @@ Instructions for AI coding agents reading, installing, or modifying `agy-codex-c
 For a compact index of capabilities, CLI flags, exit codes, and file paths, see `llms.txt`.
 
 ## 1. Repository Purpose & Structure
-- This repository packages a native AGY (Gemini) ↔ Codex CLI (GPT) collaboration bridge with three coexisting collaboration paradigms:
-  - `versions/v1/`: Master-Worker paradigm (v1.0). Keep intact for users on older or execution-oriented Codex models.
-  - `versions/v2/`: Dual-Core Partner paradigm (v2.0, default, targets `gpt-6.3-astra`).
-  - `versions/v3/`: AGY-Solo + Async Codex Audit paradigm (v3.0, targets scarce Codex quota / abundant AGY quota; 0 automatic Codex calls, anti-hallucination & anti-optimism rules, lightweight `.agy-audit/DECISIONS.md` handle auto-excluded via `.git/info/exclude`, plus async audit Codex profiles).
-  - `scripts/`: Shared stdlib-only Python engine (`codex_bridge.py`, Python >= 3.11) and 4 thin wrappers (`codex-ask`, `codex-worker`, `codex-review`, `codex-job`). All versions (v1, v2, v3) share `scripts/`.
+- This repository packages a native AGY (Gemini) ↔ Codex CLI (GPT) collaboration bridge with four coexisting collaboration paradigms:
+  - `versions/v4/`: Minimalist paradigm (v4.0, default). AGY does all implementation; Codex is strictly read-only for planning (`codex-ask`) and coarse-grained milestone review (`codex-review`) ONLY after explicit user permission. Omits `codex-worker` and `agy-worker.config.toml`. Uses minimal `<project>/.agy-codex/NOTES.md` (auto-excluded via `.git/info/exclude`).
+  - `versions/v3/`: AGY-Solo + Async Codex Audit paradigm (v3.0, scarce Codex quota; 0 automatic Codex calls, red-team self-audit, `.agy-audit/DECISIONS.md`).
+  - `versions/v2/`: Dual-Core Partner paradigm (v2.0, `gpt-6.3-astra` Staff Engineer).
+  - `versions/v1/`: Master-Worker paradigm (v1.0, older/execution-oriented Codex models).
+  - `scripts/`: Shared stdlib-only Python engine (`codex_bridge.py`, Python >= 3.11) and thin wrappers (`codex-ask`, `codex-worker`, `codex-review`, `codex-job`). All versions share `scripts/`; `v4` intentionally does not install `codex-worker`.
 
 ## 2. Installing or Testing on Behalf of a User
 - Non-interactive install:
-  - `bash install.sh` (installs `v2.0` by default)
-  - `bash install.sh --version v3` (installs `v3.0`)
-  - `bash install.sh --version v1` (installs `v1.0`)
+  - `bash install.sh` (installs `v4.0` by default)
+  - `bash install.sh --version v1` | `v2` | `v3` | `v4`
 - Always verify after install with zero-quota check: `bash verify.sh` (only pass `--live` when verifying real Codex API connectivity).
 - To test `install.sh` safely without modifying the user's real `$HOME`, run with an isolated temp `HOME`:
   ```bash
   TMP_HOME=$(mktemp -d)
-  HOME="$TMP_HOME" PATH="$TMP_HOME/.local/bin:$PATH" bash install.sh --version v3
+  HOME="$TMP_HOME" PATH="$TMP_HOME/.local/bin:$PATH" bash install.sh --version v4
   ```
 
 ## 3. Hard Safety Invariants (Must Not Be Weakened)
-1. **No sandbox bypass**: Never expose `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access` in `codex_bridge.py` or profiles. `ask` and `review` MUST stay `read-only`; `worker` MUST stay `workspace-write`.
+1. **No sandbox bypass**: Never expose `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access` in `codex_bridge.py` or profiles. `ask` and `review` MUST stay `read-only`; `worker` (v1~v3) MUST stay `workspace-write`; `v4` MUST NOT install `codex-worker` or `agy-worker.config.toml`.
 2. **Native subscription auth**: Keep `STRIP_ENV_KEYS` in `codex_bridge.py` stripping API key / base URL env vars before spawning `codex`.
 3. **Strict resume integrity**:
    - `codex-review` MUST NEVER allow `--resume`.

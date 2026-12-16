@@ -1,6 +1,6 @@
 # agy-codex-collab
 
-> Lightweight, zero-dependency Linux bridge and configuration kit connecting Antigravity CLI (AGY / Gemini) with native OpenAI Codex CLI (GPT) using each tool's official subscription auth and OS-level sandboxing. Supports v1.0 (master-worker), v2.0 (dual-core partner), and v3.0 (AGY-solo + async Codex audit trail) collaboration paradigms.
+> Lightweight, zero-dependency Linux bridge and configuration kit connecting Antigravity CLI (AGY / Gemini) with native OpenAI Codex CLI (GPT) using each tool's official subscription auth and OS-level sandboxing. Supports v1.0 (master-worker), v2.0 (dual-core partner), v3.0 (AGY-solo + async audit trail), and v4.0 (minimalist read-only Codex advisor/reviewer, default).
 
 ## Core Facts
 - Platform: Linux (tested on Ubuntu 24.04 + Bash)
@@ -9,14 +9,14 @@
 - Non-invasive install: Never modifies `~/.codex/config.toml`, `~/.codex/AGENTS.md`, `~/.codex/auth.json`, `~/.claude/`, or CCSwitch configs.
 
 ## Paradigm Versions
-- `v1` (`v1.0`, `versions/v1/`): Master-Worker paradigm. Gemini acts as sole technical decision-maker; Codex implements well-specified tasks. Best for execution-oriented or older Codex models.
-- `v2` (`v2.0`, default, `versions/v2/`): Dual-Core Partner paradigm (targets `gpt-6.3-astra`). AGY stays sole user-facing entry; GPT acts as Staff Engineer with co-decision rights, dual-signed external contracts, symmetric `BLOCK`/`RESERVATION`/`ADVISORY` objections, `A + D` risk-driven review (covering Gemini's own high-risk edits), progress-driven convergence (no hard round caps), and proportional verification.
-- `v3` (`v3.0`, `versions/v3/`): AGY-Solo + Async Codex Audit paradigm (for when Codex quota is scarce and AGY quota is abundant). Enforces 0 automatic Codex calls (explicit user authorization required for any bridge call), hard anti-hallucination & anti-optimism rules (`VERIFIED`/`NOT RUN`/`ASSUMED` ledgers, verify-before-write, no silent fallbacks, skeptical AGY red-team self-audit), and maintains a lightweight project-local `.agy-audit/DECISIONS.md` (auto-added to `.git/info/exclude`) capturing macro direction, rejected alternatives, contracts, and open risks for future interactive `codex` or bridged `codex-review`/`codex-ask` audits.
+- `v4` (`v4.0`, default, `versions/v4/`): Minimalist ("大道至简") paradigm. AGY handles 100% of implementation; Codex is strictly read-only for planning (`codex-ask`) and coarse-grained milestone review (`codex-review`). `codex-worker` and `agy-worker.config.toml` are NOT installed. Never auto-invokes Codex: AGY notes major `PLAN` or coarse milestone `REVIEW` candidates in `<project>/.agy-codex/NOTES.md` (auto-excluded via `.git/info/exclude`), mentions them briefly without blocking flow, and invokes Codex ONLY after explicit user approval.
+- `v3` (`v3.0`, `versions/v3/`): AGY-Solo + Async Codex Audit paradigm (scarce Codex quota). 0 automatic Codex calls, strict anti-hallucination/anti-optimism rules (`VERIFIED`/`NOT RUN`/`ASSUMED` ledger + red-team self-audit), and `.agy-audit/DECISIONS.md` tracking for future interactive or bridged audits.
+- `v2` (`v2.0`, `versions/v2/`): Dual-Core Partner paradigm (`gpt-6.3-astra`). AGY stays sole user-facing entry; GPT acts as Staff Engineer with co-decision rights, dual-signed contracts, symmetric `BLOCK`/`RESERVATION`/`ADVISORY` objections, `A + D` risk-driven review, progress-driven convergence, and proportional verification.
+- `v1` (`v1.0`, `versions/v1/`): Master-Worker paradigm. Gemini decides architecture; Codex implements well-specified modules.
 
 ## Non-Interactive Setup & Verification Commands
-- Install v2.0 (default): `bash install.sh` or `bash install.sh --version v2`
-- Install/switch to v3.0: `bash install.sh --version v3`
-- Install/switch to v1.0: `bash install.sh --version v1`
+- Install v4.0 (default): `bash install.sh` or `bash install.sh --version v4`
+- Switch to v3.0 / v2.0 / v1.0: `bash install.sh --version v3` | `v2` | `v1`
 - Zero-quota self-check: `bash verify.sh`
 - Live read-only smoke test: `bash verify.sh --live`
 - Uninstall (keep job logs): `bash ~/.local/share/agy-codex/uninstall.sh`
@@ -24,13 +24,13 @@
 
 ## Installed CLI Commands (`~/.local/bin/`)
 - `codex-ask <dir> [--resume <uuid>] [--effort low|medium|high|xhigh|max] [-m <model>] [--task-id <id>] [--bg] [--json-summary] "<prompt>"`
-  - Sandbox: `read-only` (OS-enforced). Default effort: `high`. `--resume` validates local `ask` origin, identical resolved `workdir`, canonical UUID, atomic session flock, and re-passes `read-only` + `developer_instructions`.
-- `codex-worker <dir> [--resume <uuid>] [--add-dir <dir>] [--worktree] [--effort ...] [-m <model>] [--task-id <id>] [--bg] [--json-summary] "<prompt>"`
-  - Sandbox: `workspace-write` (OS-enforced). Default effort: `medium`. `--resume` rejects `--add-dir` and cross-role/cross-workdir sessions.
+  - Sandbox: `read-only` (OS-enforced). Default effort: `high`. `--resume` validates local `ask` origin, identical OS-validated `workdir`, canonical UUID, atomic session flock, and re-passes `read-only` + `developer_instructions`.
 - `codex-review <dir> [--uncommitted | --base <ref> | --commit <sha>] [--effort ...] [-m <model>] [--task-id <id>] [--bg] [--json-summary] "<prompt>"`
   - Sandbox: `read-only` (OS-enforced). Always starts a fresh session (`--resume` forbidden). Requires a standalone line `VERDICT: PASS` or `VERDICT: BLOCK` outside fenced/indented code blocks; missing or conflicting verdict exits with status `incomplete` (code 2).
 - `codex-job list|status|wait|output|cancel|clean ...`
   - Inspects/manages job state under `~/.local/state/agy-codex/jobs/<job_id>/` and real CLI usage telemetry in `~/.local/state/agy-codex/usage.jsonl`.
+- `codex-worker <dir> [--resume <uuid>] [--add-dir <dir>] [--worktree] ...` *(installed in v1/v2/v3 only; omitted in v4)*
+  - Sandbox: `workspace-write` (OS-enforced). Default effort: `medium`.
 
 ## Exit Codes & Job Statuses
 - `0`: `succeeded`
@@ -46,13 +46,14 @@
 - `AGY_CODEX_BIN`: override `codex` binary path (useful for mock testing)
 
 ## Repository File Map
-- `README.md`: Human-facing guide and v1.0 / v2.0 / v3.0 comparison
+- `README.md`: Human-facing guide and v1.0 / v2.0 / v3.0 / v4.0 comparison
 - `AGENTS.md`: Instructions for AI coding agents inspecting, installing, or contributing to this repo
-- `install.sh`: Idempotent installer supporting `--version v1|v2|v3`
+- `install.sh`: Idempotent installer supporting `--version v1|v2|v3|v4` (default `v4`)
 - `uninstall.sh`: Clean uninstaller (`--purge-state` optional)
-- `verify.sh`: Zero-quota local verification + optional `--live` check
-- `scripts/codex_bridge.py`: Shared stdlib Python engine for all 4 CLI wrappers
+- `verify.sh`: Version-aware zero-quota local verification + optional `--live` check
+- `scripts/codex_bridge.py`: Shared stdlib Python engine for all CLI wrappers
 - `scripts/codex-{ask,worker,review,job}`: Thin POSIX wrappers invoking `$HOME/.local/share/agy-codex/codex_bridge.py`
-- `versions/v1/`: v1.0 Codex profiles (`codex-profiles/*.config.toml`) and AGY rule/skill (`agy-config/`)
-- `versions/v2/`: v2.0 Codex profiles (`codex-profiles/*.config.toml`) and AGY rule/skill (`agy-config/`)
-- `versions/v3/`: v3.0 Async-audit Codex profiles (`codex-profiles/*.config.toml`) and AGY-solo anti-hallucination rule/skill (`agy-config/`)
+- `versions/v1/`: v1.0 Master-Worker profiles & AGY rule/skill
+- `versions/v2/`: v2.0 Dual-Core Partner profiles & AGY rule/skill
+- `versions/v3/`: v3.0 AGY-Solo + Async Audit profiles & AGY rule/skill
+- `versions/v4/`: v4.0 Minimalist read-only profiles (`agy-ask`, `agy-review`) & streamlined AGY rule/skill

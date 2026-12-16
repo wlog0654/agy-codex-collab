@@ -14,12 +14,20 @@ pass() { echo "[PASS] $*"; }
 warn() { echo "[WARN] $*"; }
 fail() { echo "[FAIL] $*"; FAIL=1; }
 
+INSTALLED_VER="unknown"
 if [[ -f "$HOME/.local/share/agy-codex/VERSION" ]]; then
-  echo "=== 当前已安装协作范式版本: $(cat "$HOME/.local/share/agy-codex/VERSION") ==="
+  INSTALLED_VER="$(tr -d '[:space:]' < "$HOME/.local/share/agy-codex/VERSION")"
+  echo "=== 当前已安装协作范式版本: $INSTALLED_VER ==="
 fi
 
 echo "=== 1. 基础环境与 CLI 检查 ==="
-for cmd in python3 git agy codex codex-ask codex-worker codex-review codex-job; do
+if [[ "$INSTALLED_VER" == "v4.0" ]]; then
+  REQ_CMDS=(python3 git agy codex codex-ask codex-review codex-job)
+else
+  REQ_CMDS=(python3 git agy codex codex-ask codex-worker codex-review codex-job)
+fi
+
+for cmd in "${REQ_CMDS[@]}"; do
   if command -v "$cmd" >/dev/null 2>&1; then
     pass "发现命令: $cmd ($(command -v "$cmd"))"
   else
@@ -27,18 +35,40 @@ for cmd in python3 git agy codex codex-ask codex-worker codex-review codex-job; 
   fi
 done
 
+if [[ "$INSTALLED_VER" == "v4.0" ]]; then
+  if [[ ! -e "$HOME/.local/bin/codex-worker" ]] && [[ ! -e "$HOME/.codex/agy-worker.config.toml" ]]; then
+    pass "v4.0 只读边界生效: codex-worker 与 agy-worker.config.toml 已移除"
+  else
+    warn "检测到残留的 codex-worker 或 agy-worker.config.toml（可重跑 install.sh --version v4 清理）"
+  fi
+fi
+
 echo ""
 echo "=== 2. 安装文件完整性检查 ==="
-for f in \
-  "$HOME/.local/share/agy-codex/codex_bridge.py" \
-  "$HOME/.local/share/agy-codex/uninstall.sh" \
-  "$HOME/.codex/agy-ask.config.toml" \
-  "$HOME/.codex/agy-worker.config.toml" \
-  "$HOME/.codex/agy-review.config.toml" \
-  "$HOME/.gemini/config/rules/codex-collab.md" \
-  "$HOME/.gemini/config/skills/codex-collab/SKILL.md" \
-  "$HOME/.gemini/config/skills/codex-collab/references/templates.md"
-do
+if [[ "$INSTALLED_VER" == "v4.0" ]]; then
+  REQ_FILES=(
+    "$HOME/.local/share/agy-codex/codex_bridge.py"
+    "$HOME/.local/share/agy-codex/uninstall.sh"
+    "$HOME/.codex/agy-ask.config.toml"
+    "$HOME/.codex/agy-review.config.toml"
+    "$HOME/.gemini/config/rules/codex-collab.md"
+    "$HOME/.gemini/config/skills/codex-collab/SKILL.md"
+    "$HOME/.gemini/config/skills/codex-collab/references/templates.md"
+  )
+else
+  REQ_FILES=(
+    "$HOME/.local/share/agy-codex/codex_bridge.py"
+    "$HOME/.local/share/agy-codex/uninstall.sh"
+    "$HOME/.codex/agy-ask.config.toml"
+    "$HOME/.codex/agy-worker.config.toml"
+    "$HOME/.codex/agy-review.config.toml"
+    "$HOME/.gemini/config/rules/codex-collab.md"
+    "$HOME/.gemini/config/skills/codex-collab/SKILL.md"
+    "$HOME/.gemini/config/skills/codex-collab/references/templates.md"
+  )
+fi
+
+for f in "${REQ_FILES[@]}"; do
   if [[ -f "$f" ]]; then
     pass "文件存在: $f"
   else
